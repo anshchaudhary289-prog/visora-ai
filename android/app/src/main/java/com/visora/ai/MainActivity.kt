@@ -8,6 +8,8 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
+import android.os.PowerManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -41,9 +43,10 @@ class MainActivity : AppCompatActivity() {
     private val KEY_DEVICE_NAME = "device_name"
     private val KEY_IS_PAIRED = "is_paired"
 
-    private const val REQUEST_CODE_PERMISSIONS = 1001
+    private val REQUEST_CODE_PERMISSIONS = 1001
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusRunnable = Runnable { updateUploadStatus() }
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,15 +54,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         prefs = getSharedPreferences(PREFS_KEY, MODE_PRIVATE)
-        CameraHolder.context = applicationContext
 
         binding.appName.text = getString(R.string.app_name)
-
-        // Provide the Preview surface to the camera service when the view is ready
-        binding.previewView.post {
-            CameraHolder.previewSurfaceProvider = binding.previewView.surfaceProvider
-            CameraHolder.applyPendingSurfaceProvider()
-        }
 
         binding.btnStart.setOnClickListener { startCapture() }
         binding.btnStop.setOnClickListener { stopCapture() }
@@ -76,8 +72,8 @@ class MainActivity : AppCompatActivity() {
 
         // Load pairing state
         val isPaired = prefs.getBoolean(KEY_IS_PAIRED, false)
-        val deviceToken = prefs.getString(KEY_DEVICE_TOKEN, "")
-        val deviceName = prefs.getString(KEY_DEVICE_NAME, "")
+        val deviceToken = prefs.getString(KEY_DEVICE_TOKEN, "") ?: ""
+        val deviceName = prefs.getString(KEY_DEVICE_NAME, "") ?: ""
 
         if (isPaired && deviceToken.isNotEmpty()) {
             binding.pairingStatus.text = getString(R.string.pairing_status_paired)
@@ -94,6 +90,7 @@ class MainActivity : AppCompatActivity() {
         updatePermissionStatus()
         updateStats()
         startStatusPolling()
+        checkBatteryOptimization()
     }
 
     override fun onResume() {
@@ -212,7 +209,7 @@ class MainActivity : AppCompatActivity() {
                             binding.pairingStatus.text = getString(R.string.pairing_status_paired)
                             binding.btnPairDevice.isEnabled = false
                             binding.btnRevokeToken.isEnabled = true
-                            binding.pairingTokenInput.text = ""
+                            binding.pairingTokenInput.setText("")
 
                             Toast.makeText(this@MainActivity, R.string.pairing_success, Toast.LENGTH_SHORT).show()
                         } catch (e: Exception) {
@@ -458,14 +455,29 @@ class MainActivity : AppCompatActivity() {
         private set
 
     fun getDeviceToken(): String {
-        return prefs.getString(KEY_DEVICE_TOKEN, "")
+        return prefs.getString(KEY_DEVICE_TOKEN, "") ?: ""
     }
 
     fun getBackendUrl(): String {
-        return prefs.getString(KEY_BACKEND_URL, "http://127.0.0.1:8000")
+        return prefs.getString(KEY_BACKEND_URL, "http://127.0.0.1:8000") ?: "http://127.0.0.1:8000"
     }
 
     fun isPaired(): Boolean {
         return prefs.getBoolean(KEY_IS_PAIRED, false)
+    }
+
+    private fun checkBatteryOptimization() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!powerManager.isIgnoringBatteryOptimizations(packageName)) {
+                binding.batteryOptStatus.text = getString(R.string.battery_optimization_warning)
+                binding.batteryOptStatus.setTextColor(android.graphics.Color.YELLOW)
+                binding.batteryOptStatus.visibility = android.view.View.VISIBLE
+            } else {
+                binding.batteryOptStatus.text = getString(R.string.battery_optimization_ok)
+                binding.batteryOptStatus.setTextColor(android.graphics.Color.GREEN)
+                binding.batteryOptStatus.visibility = android.view.View.VISIBLE
+            }
+        }
     }
 }

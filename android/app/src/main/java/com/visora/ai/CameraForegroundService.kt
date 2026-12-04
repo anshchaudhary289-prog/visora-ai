@@ -7,10 +7,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -22,12 +24,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.core.app.NotificationCompat
 import java.nio.ByteBuffer
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * CameraForegroundService runs CameraX ImageAnalysis in a foreground service.
  *
  * It captures frames at approximately 1 FPS while the screen is on or off.
  * Frame counting persists to SharedPreferences so MainActivity can read it.
+ *
+ * ImageAnalysis is bound to the service lifecycle WITHOUT a Preview surface,
+ * so camera capture continues even when the screen is off.
  */
 class CameraForegroundService : LifecycleService() {
 
@@ -49,6 +56,9 @@ class CameraForegroundService : LifecycleService() {
 
         // ~1 FPS camera capture target
         private const val FRAME_INTERVAL_MS: Long = 1000
+
+        // WakeLock tag for screen-off camera operation
+        private const val WAKE_LOCK_TAG = "VisoraAI:CameraWakeLock"
     }
 
     private var cameraProvider: ProcessCameraProvider? = null
@@ -61,9 +71,15 @@ class CameraForegroundService : LifecycleService() {
     private var uploadStatus: String = "Idle"
     private var frameUploader: FrameUploader? = null
 
+    // WakeLock to keep CPU awake during screen-off capture
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var isWakeLockAcquired = false
+
+    // Dedicated executor for ImageAnalysis (not main thread)
+    private val imageAnalysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
     override fun onCreate() {
         super.onCreate()
-        CameraHolder.context = applicationContext
         prefs = getSharedPreferences(PREFS_KEY, Context.MODE_PRIVATE)
         frameUploader = FrameUploader.get(this)
         createNotificationChannel()
@@ -92,6 +108,8 @@ class CameraForegroundService : LifecycleService() {
     override fun onDestroy() {
         stopCameraCapture()
         frameUploader?.shutdown()
+        imageAnalysisExecutor.shutdown()
+        releaseWakeLock()
         super.onDestroy()
     }
 
@@ -102,6 +120,15 @@ class CameraForegroundService : LifecycleService() {
     private fun startCameraCapture() {
         if (isCapturing()) return
 
+        // Check camera permission before starting
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            cameraError = "Camera permission not granted"
+            saveError(cameraError)
+            Log.e("VisoraAI", cameraError!!)
+            stopSelf()
+            return
+        }
+
         cameraError = null
         uploadError = null
         uploadStatus = "Idle"
@@ -109,11 +136,13 @@ class CameraForegroundService : LifecycleService() {
         saveUploadStatus("Idle")
         saveLastUploadResult(null)
 
+        // Acquire WakeLock to keep CPU awake during screen-off capture
+        acquireWakeLock()
+
         // Start foreground with a persistent notification
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                // FOREGROUND_SERVICE_TYPE_CAMERA = 0x40 (API 34+)
                 androidx.core.app.ServiceCompat.startForeground(
                     this,
                     NOTIFICATION_ID,
@@ -127,18 +156,18 @@ class CameraForegroundService : LifecycleService() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        // Initialize CameraX
+        // Initialize CameraX - ImageAnalysis only (no Preview dependency)
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
         cameraProviderFuture.addListener({
             try {
                 cameraProvider = cameraProviderFuture.get()
-                CameraHolder.cameraProvider = cameraProvider
                 bindCameraUseCases()
             } catch (e: Exception) {
                 cameraError = "Failed to initialize camera: ${e.message}"
                 saveError(cameraError)
                 Log.e("VisoraAI", cameraError, e)
-                stopSelf()
+                releaseWakeLock()
+                stopCameraCapture()
             }
         }, ContextCompat.getMainExecutor(this))
     }
@@ -149,13 +178,16 @@ class CameraForegroundService : LifecycleService() {
             imageAnalysisUseCase = null
             cameraProvider?.unbindAll()
             cameraProvider = null
-            CameraHolder.cameraProvider = null
-            CameraHolder.isBound = false
         } catch (e: Exception) {
             cameraError = "Error stopping camera: ${e.message}"
             saveError(cameraError)
         }
 
+        // Clean up CameraHolder references
+        cameraProvider = null
+        imageAnalysisUseCase = null
+
+        releaseWakeLock()
         stopForeground(true)
         stopSelf()
     }
@@ -167,14 +199,10 @@ class CameraForegroundService : LifecycleService() {
 
         imageAnalysisUseCase = imageAnalysis
 
-        // Analyzer on main executor with ~1 FPS throttling
-        imageAnalysis.setAnalyzer(ContextCompat.getMainExecutor(this)) { imageProxy ->
+        // Analyzer on dedicated background executor (not main thread)
+        imageAnalysis.setAnalyzer(imageAnalysisExecutor) { imageProxy ->
             processFrame(imageProxy)
         }
-
-        val preview = Preview.Builder().build()
-        CameraHolder.preview = preview
-        CameraHolder.applyPendingSurfaceProvider()
 
         val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
 
@@ -183,10 +211,8 @@ class CameraForegroundService : LifecycleService() {
             cameraProvider?.bindToLifecycle(
                 this, // LifecycleService is a LifecycleOwner
                 cameraSelector,
-                preview,
                 imageAnalysis
             )
-            CameraHolder.isBound = true
         } catch (e: Exception) {
             cameraError = "Camera bind failed: ${e.message}"
             saveError(cameraError)
@@ -204,6 +230,15 @@ class CameraForegroundService : LifecycleService() {
             return
         }
         lastFrameTime = currentTime
+
+        // Verify camera permission is still granted
+        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            cameraError = "Camera permission revoked"
+            saveError(cameraError)
+            imageProxy.close()
+            stopCameraCapture()
+            return
+        }
 
         // Count the frame
         val count = prefs.getInt(KEY_FRAME_COUNT, 0) + 1
@@ -241,9 +276,6 @@ class CameraForegroundService : LifecycleService() {
         imageProxy.close()
     }
 
-    /**
-     * Converts an ImageProxy (YUV_420_888) to a Bitmap for upload.
-     */
     private fun imageProxyToBitmap(imageProxy: ImageProxy): Bitmap? {
         return try {
             val yBuffer = imageProxy.planes[0].buffer
@@ -268,6 +300,40 @@ class CameraForegroundService : LifecycleService() {
         } catch (e: Exception) {
             Log.e("VisoraAI", "Failed to convert ImageProxy to Bitmap", e)
             null
+        }
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock == null) {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                WAKE_LOCK_TAG
+            )
+            
+        }
+        if (wakeLock != null && !wakeLock!!.isHeld) {
+            wakeLock!!.acquire()
+            isWakeLockAcquired = true
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let {
+            if (it.isHeld) {
+                it.release()
+            }
+        }
+        wakeLock = null
+        isWakeLockAcquired = false
+    }
+
+    private fun checkBatteryOptimization() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!powerManager.isIgnoringBatteryOptimizations(packageName)) {
+                saveError("Battery optimization may affect camera operation. Consider adding Visora AI to 'Never sleeping apps'.")
+            }
         }
     }
 

@@ -136,7 +136,7 @@ class FrameUploader private constructor(context: Context) {
      * Returns true if the device is paired (has a device token).
      */
     fun isPaired(): Boolean {
-        return prefs.getString(KEY_DEVICE_TOKEN, "").isNotEmpty()
+        return prefs.getString(KEY_DEVICE_TOKEN, "")?.isNotEmpty() ?: false
     }
 
     /**
@@ -262,7 +262,7 @@ class FrameUploader private constructor(context: Context) {
                 connection.setRequestProperty("Connection", "close")
 
                 // Add device token authentication
-                val deviceToken = prefs.getString(KEY_DEVICE_TOKEN, "")
+                val deviceToken = prefs.getString(KEY_DEVICE_TOKEN, "") ?: ""
                 if (deviceToken.isNotEmpty()) {
                     connection.setRequestProperty("Authorization", "Bearer $deviceToken")
                 }
@@ -321,7 +321,14 @@ class FrameUploader private constructor(context: Context) {
 
                 // Don't retry immediately - wait with backoff
                 if (attempt < MAX_RETRY_ATTEMPTS) {
-                    val delayMs = INITIAL_RETRY_DELAY_MS * (2L pow (attempt - 1))
+                    val delayMs = when (attempt) {
+                1 -> 1000L
+                2 -> 2000L
+                3 -> 4000L
+                4 -> 8000L
+                5 -> 16000L
+                else -> 16000L
+            }
                     Thread.sleep(delayMs)
                 }
                 continue

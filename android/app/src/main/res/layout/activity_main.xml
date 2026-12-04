@@ -246,6 +246,18 @@
                     android:padding="12dp"
                     android:background="@color/visora_surface" />
 
+                <!-- Battery Optimization Status -->
+                <TextView
+                    android:id="@+id/batteryOptStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/battery_optimization_status"
+                    android:textSize="12sp"
+                    android:textColor="@color/visora_text_secondary"
+                    android:padding="12dp"
+                    android:background="@color/visora_surface"
+                    android:visibility="gone" />
+
             </LinearLayout>
 
             <!-- Error message -->

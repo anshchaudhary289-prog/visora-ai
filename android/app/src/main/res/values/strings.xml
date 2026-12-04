@@ -66,4 +66,9 @@
     <string name="device_token_stored">Device token stored in secure storage.</string>
     <string name="token_revoked">Device token revoked.</string>
 
+    <!-- Battery Optimization -->
+    <string name="battery_optimization_status">Checking battery optimization...</string>
+    <string name="battery_optimization_warning">Battery optimization may affect camera operation. Consider adding Visora AI to "Never sleeping apps" for reliable screen-off capture.</string>
+    <string name="battery_optimization_ok">Battery optimization is disabled for Visora AI.</string>
+
 </resources>
