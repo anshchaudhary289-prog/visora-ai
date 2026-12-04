@@ -94,3 +94,37 @@ export const setAnalysisInterval = async (seconds) => {
     },
   })
 }
+
+export const generatePairingToken = async () => {
+  return request('/api/pairing/generate', {
+    method: 'POST',
+    body: JSON.stringify({}),
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  })
+}
+
+export const verifyPairingToken = async (pairingToken, deviceName = 'Android Device') => {
+  return request('/api/pairing/verify', {
+    method: 'POST',
+    body: JSON.stringify({ pairing_token: pairingToken, device_name: deviceName }),
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  })
+}
+
+export const getPairingStatus = async () => {
+  return request('/api/pairing/status')
+}
+
+export const listPairedDevices = async () => {
+  return request('/api/pairing/devices')
+}
+
+export const revokeDeviceToken = async (deviceToken) => {
+  return request(`/api/pairing/devices/${encodeURIComponent(deviceToken)}/revoke`, {
+    method: 'POST',
+  })
+}

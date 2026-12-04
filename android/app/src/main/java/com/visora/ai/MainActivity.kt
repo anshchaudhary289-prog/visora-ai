@@ -37,8 +37,11 @@ class MainActivity : AppCompatActivity() {
     private val KEY_LAST_CAPTURE = "last_capture_time"
     private val KEY_BACKEND_URL = "backend_url"
     private val KEY_UPLOAD_INTERVAL_SECONDS = "upload_interval_seconds"
+    private val KEY_DEVICE_TOKEN = "device_token"
+    private val KEY_DEVICE_NAME = "device_name"
+    private val KEY_IS_PAIRED = "is_paired"
 
-    private val REQUEST_CODE_PERMISSIONS = 1001
+    private const val REQUEST_CODE_PERMISSIONS = 1001
     private val statusHandler = Handler(Looper.getMainLooper())
     private val statusRunnable = Runnable { updateUploadStatus() }
 
@@ -61,12 +64,32 @@ class MainActivity : AppCompatActivity() {
         binding.btnStart.setOnClickListener { startCapture() }
         binding.btnStop.setOnClickListener { stopCapture() }
         binding.btnSaveConfig.setOnClickListener { saveConfig() }
+        binding.btnPairDevice.setOnClickListener { pairDevice() }
+        binding.btnTestConnection.setOnClickListener { testConnection() }
+        binding.btnRevokeToken.setOnClickListener { revokeToken() }
 
         // Load saved configuration
         binding.backendUrlInput.setText(prefs.getString(KEY_BACKEND_URL, "http://127.0.0.1:8000"))
         binding.uploadIntervalInput.setText(
             prefs.getInt(KEY_UPLOAD_INTERVAL_SECONDS, 5).toString()
         )
+
+        // Load pairing state
+        val isPaired = prefs.getBoolean(KEY_IS_PAIRED, false)
+        val deviceToken = prefs.getString(KEY_DEVICE_TOKEN, "")
+        val deviceName = prefs.getString(KEY_DEVICE_NAME, "")
+
+        if (isPaired && deviceToken.isNotEmpty()) {
+            binding.pairingStatus.text = getString(R.string.pairing_status_paired)
+            pairingStoreDeviceToken = deviceToken
+            pairingStoreDeviceName = deviceName
+            binding.btnPairDevice.isEnabled = false
+            binding.btnRevokeToken.isEnabled = true
+        } else {
+            binding.pairingStatus.text = getString(R.string.pairing_status_not_paired)
+            binding.btnPairDevice.isEnabled = true
+            binding.btnRevokeToken.isEnabled = false
+        }
 
         updatePermissionStatus()
         updateStats()
@@ -128,6 +151,185 @@ class MainActivity : AppCompatActivity() {
         // Show confirmation
         val msg = getString(R.string.config_saved, url, interval)
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun pairDevice() {
+        val pairingToken = binding.pairingTokenInput.text.toString().trim()
+        if (pairingToken.isEmpty()) {
+            binding.errorMessage.text = "Please enter a pairing token"
+            binding.errorMessage.visibility = android.view.View.VISIBLE
+            return
+        }
+
+        val backendUrl = binding.backendUrlInput.text.toString().trim()
+        if (backendUrl.isEmpty()) {
+            binding.errorMessage.text = "Please enter a backend URL"
+            binding.errorMessage.visibility = android.view.View.VISIBLE
+            return
+        }
+
+        // Show pairing in progress
+        binding.btnPairDevice.isEnabled = false
+        binding.errorMessage.visibility = android.view.View.GONE
+
+        // Call the backend pairing endpoint
+        val url = "$backendUrl/api/pairing/verify"
+        val json = """{"pairing_token":"$pairingToken","device_name":"Android Device"}"""
+
+        val thread = Thread {
+            try {
+                val urlObj = java.net.URL(url)
+                val connection = urlObj.openConnection() as java.net.HttpURLConnection
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.connectTimeout = 15000
+                connection.readTimeout = 15000
+
+                connection.outputStream.write(json.toByteArray())
+                connection.outputStream.flush()
+
+                val responseCode = connection.responseCode
+                val responseBody = connection.inputStream.bufferedReader().use { it.readText() }
+
+                mainHandler.post {
+                    if (responseCode >= 200 && responseCode < 300) {
+                        try {
+                            val jsonObj = org.json.JSONObject(responseBody)
+                            val deviceToken = jsonObj.getString("device_token")
+                            val deviceName = jsonObj.optString("device_name", "Android Device")
+
+                            // Save device token securely
+                            prefs.edit()
+                                .putBoolean(KEY_IS_PAIRED, true)
+                                .putString(KEY_DEVICE_TOKEN, deviceToken)
+                                .putString(KEY_DEVICE_NAME, deviceName)
+                                .apply()
+
+                            pairingStoreDeviceToken = deviceToken
+                            pairingStoreDeviceName = deviceName
+
+                            binding.pairingStatus.text = getString(R.string.pairing_status_paired)
+                            binding.btnPairDevice.isEnabled = false
+                            binding.btnRevokeToken.isEnabled = true
+                            binding.pairingTokenInput.text = ""
+
+                            Toast.makeText(this@MainActivity, R.string.pairing_success, Toast.LENGTH_SHORT).show()
+                        } catch (e: Exception) {
+                            binding.errorMessage.text = "Pairing response error: ${e.message}"
+                            binding.errorMessage.visibility = android.view.View.VISIBLE
+                            binding.btnPairDevice.isEnabled = true
+                        }
+                    } else {
+                        binding.errorMessage.text = getString(R.string.pairing_failed, responseBody)
+                        binding.errorMessage.visibility = android.view.View.VISIBLE
+                        binding.btnPairDevice.isEnabled = true
+                    }
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    binding.errorMessage.text = getString(R.string.pairing_failed, e.message)
+                    binding.errorMessage.visibility = android.view.View.VISIBLE
+                    binding.btnPairDevice.isEnabled = true
+                }
+            }
+        }
+        thread.start()
+    }
+
+    private fun revokeToken() {
+        val backendUrl = binding.backendUrlInput.text.toString().trim()
+        val deviceToken = pairingStoreDeviceToken
+
+        if (deviceToken.isEmpty()) {
+            binding.errorMessage.text = "No device token to revoke"
+            binding.errorMessage.visibility = android.view.View.VISIBLE
+            return
+        }
+
+        val url = "$backendUrl/api/pairing/devices/$deviceToken/revoke"
+
+        val thread = Thread {
+            try {
+                val urlObj = java.net.URL(url)
+                val connection = urlObj.openConnection() as java.net.HttpURLConnection
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.connectTimeout = 15000
+                connection.readTimeout = 15000
+
+                val responseCode = connection.responseCode
+
+                mainHandler.post {
+                    if (responseCode >= 200 && responseCode < 300) {
+                        // Clear local pairing state
+                        prefs.edit()
+                            .putBoolean(KEY_IS_PAIRED, false)
+                            .putString(KEY_DEVICE_TOKEN, "")
+                            .putString(KEY_DEVICE_NAME, "")
+                            .apply()
+
+                        pairingStoreDeviceToken = ""
+                        pairingStoreDeviceName = ""
+
+                        binding.pairingStatus.text = getString(R.string.pairing_status_not_paired)
+                        binding.btnPairDevice.isEnabled = true
+                        binding.btnRevokeToken.isEnabled = false
+
+                        Toast.makeText(this@MainActivity, R.string.token_revoked, Toast.LENGTH_SHORT).show()
+                    } else {
+                        binding.errorMessage.text = "Revoke failed: HTTP $responseCode"
+                        binding.errorMessage.visibility = android.view.View.VISIBLE
+                    }
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    binding.errorMessage.text = "Revoke error: ${e.message}"
+                    binding.errorMessage.visibility = android.view.View.VISIBLE
+                }
+            }
+        }
+        thread.start()
+    }
+
+    private fun testConnection() {
+        val backendUrl = binding.backendUrlInput.text.toString().trim()
+        if (backendUrl.isEmpty()) {
+            binding.errorMessage.text = "Please enter a backend URL"
+            binding.errorMessage.visibility = android.view.View.VISIBLE
+            return
+        }
+
+        val url = "$backendUrl/api/status"
+
+        val thread = Thread {
+            try {
+                val urlObj = java.net.URL(url)
+                val connection = urlObj.openConnection() as java.net.HttpURLConnection
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 15000
+                connection.readTimeout = 15000
+
+                val responseCode = connection.responseCode
+
+                mainHandler.post {
+                    if (responseCode >= 200 && responseCode < 300) {
+                        binding.errorMessage.text = getString(R.string.connection_success)
+                        binding.errorMessage.setTextColor(android.graphics.Color.GREEN)
+                        binding.errorMessage.visibility = android.view.View.VISIBLE
+                    } else {
+                        binding.errorMessage.text = getString(R.string.connection_failed, "HTTP $responseCode")
+                        binding.errorMessage.visibility = android.view.View.VISIBLE
+                    }
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    binding.errorMessage.text = getString(R.string.connection_failed, e.message)
+                    binding.errorMessage.visibility = android.view.View.VISIBLE
+                }
+            }
+        }
+        thread.start()
     }
 
     private fun startStatusPolling() {
@@ -205,6 +407,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // Check pairing status
+        if (!prefs.getBoolean(KEY_IS_PAIRED, false)) {
+            binding.errorMessage.text = "Please pair with the laptop first"
+            binding.errorMessage.visibility = android.view.View.VISIBLE
+            return
+        }
+
         // Reset stats for a new session
         prefs.edit()
             .putInt(KEY_FRAME_COUNT, 0)
@@ -239,5 +448,24 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, it) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED
         }
+    }
+
+    // Device token stored in SharedPreferences (accessed by FrameUploader)
+    private var pairingStoreDeviceToken: String = ""
+        private set
+
+    private var pairingStoreDeviceName: String = ""
+        private set
+
+    fun getDeviceToken(): String {
+        return prefs.getString(KEY_DEVICE_TOKEN, "")
+    }
+
+    fun getBackendUrl(): String {
+        return prefs.getString(KEY_BACKEND_URL, "http://127.0.0.1:8000")
+    }
+
+    fun isPaired(): Boolean {
+        return prefs.getBoolean(KEY_IS_PAIRED, false)
     }
 }

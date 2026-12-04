@@ -48,4 +48,22 @@
     <string name="config_saved">Configuration saved: %1$s (interval: %2$d sec)</string>
     <string name="upload_stats_default">Upload stats: --</string>
 
+    <!-- Pairing Configuration -->
+    <string name="pairing_config_section">Pairing &amp; Security</string>
+    <string name="pairing_token_hint">Pairing token (from laptop dashboard)</string>
+    <string name="button_pair_device">Pair Device</string>
+    <string name="button_revoke_token">Revoke Device Token</string>
+    <string name="button_test_connection">Test Connection</string>
+    <string name="pairing_status_paired">Paired with laptop</string>
+    <string name="pairing_status_not_paired">Not paired</string>
+    <string name="pairing_status_unknown">Unknown</string>
+    <string name="pairing_success">Pairing successful! Device token stored securely.</string>
+    <string name="pairing_failed">Pairing failed: %s</string>
+    <string name="connection_success">Connection successful - backend reachable.</string>
+    <string name="connection_failed">Connection failed: %s</string>
+    <string name="pairing_warning_title">⚠️ Important</string>
+    <string name="pairing_warning_body">127.0.0.1 refers to this phone, not the laptop. Enter your laptop\'s Wi-Fi IP address (e.g., 192.168.1.50).</string>
+    <string name="device_token_stored">Device token stored in secure storage.</string>
+    <string name="token_revoked">Device token revoked.</string>
+
 </resources>

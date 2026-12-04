@@ -19,6 +19,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * Uploads camera frames to the Visora AI backend over Wi-Fi using
@@ -26,6 +27,13 @@ import java.util.Locale
  *
  * All network I/O runs on a dedicated background thread. Results are
  * delivered to callbacks on the main thread.
+ *
+ * Features:
+ * - Device token authentication (Bearer header)
+ * - Retry with exponential backoff
+ * - Network availability checking
+ * - Upload timeout handling
+ * - No duplicate/overlapping uploads
  */
 class FrameUploader private constructor(context: Context) {
 
@@ -42,6 +50,7 @@ class FrameUploader private constructor(context: Context) {
         private const val DEFAULT_UPLOAD_INTERVAL_SECONDS = 5L
         private const val UPLOAD_TIMEOUT_SECONDS = 15L
         private const val MAX_RETRY_ATTEMPTS = 3
+        private const val INITIAL_RETRY_DELAY_MS = 1000L
     }
 
     // Preference keys (instance-level, not const)
@@ -49,6 +58,7 @@ class FrameUploader private constructor(context: Context) {
     private val KEY_BACKEND_URL = "backend_url"
     private val KEY_UPLOAD_INTERVAL_SECONDS = "upload_interval_seconds"
     private val KEY_UPLOAD_ENABLED = "upload_enabled"
+    private val KEY_DEVICE_TOKEN = "device_token"
 
     private val context: Context
     private val prefs: SharedPreferences
@@ -116,6 +126,20 @@ class FrameUploader private constructor(context: Context) {
     }
 
     /**
+     * Returns the device token for authentication, or empty string if not paired.
+     */
+    fun getDeviceToken(): String {
+        return prefs.getString(KEY_DEVICE_TOKEN, "") ?: ""
+    }
+
+    /**
+     * Returns true if the device is paired (has a device token).
+     */
+    fun isPaired(): Boolean {
+        return prefs.getString(KEY_DEVICE_TOKEN, "").isNotEmpty()
+    }
+
+    /**
      * Returns true if the device has an active network connection.
      */
     fun isNetworkAvailable(): Boolean {
@@ -170,6 +194,7 @@ class FrameUploader private constructor(context: Context) {
     /**
      * Upload a bitmap to the backend. Runs on the background thread.
      * The callback is invoked on the main thread.
+     * Implements retry with exponential backoff.
      */
     fun uploadBitmap(
         bitmap: Bitmap,
@@ -184,8 +209,15 @@ class FrameUploader private constructor(context: Context) {
             return
         }
 
+        if (!isPaired()) {
+            mainHandler.post {
+                callback(false, "Not paired with laptop. Please pair device first.")
+            }
+            return
+        }
+
         bgHandler.post {
-            val success = uploadBitmapInternal(bitmap, filename, analyze)
+            val success = uploadBitmapWithRetry(bitmap, filename, analyze)
             mainHandler.post {
                 callback(success, lastError)
             }
@@ -193,9 +225,9 @@ class FrameUploader private constructor(context: Context) {
     }
 
     /**
-     * Upload a JPEG-compressed version of the bitmap.
+     * Upload a JPEG-compressed version of the bitmap with retry logic.
      */
-    private fun uploadBitmapInternal(
+    private fun uploadBitmapWithRetry(
         bitmap: Bitmap,
         filename: String,
         analyze: Boolean,
@@ -204,81 +236,111 @@ class FrameUploader private constructor(context: Context) {
         var inputStream: InputStream? = null
         var connection: HttpURLConnection? = null
 
-        try {
-            isUploading = true
-            lastError = null
+        var attempt = 0
+        var lastErrorMsg: String? = null
 
-            // Compress bitmap to JPEG
-            val baos = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
-            val imageBytes = baos.toByteArray()
-            baos.close()
+        while (attempt < MAX_RETRY_ATTEMPTS) {
+            attempt++
 
-            val boundary = "----VisoraBoundary${System.currentTimeMillis()}"
-            val url = URL("${getBackendUrl()}/api/frames/upload")
-            connection = url.openConnection() as HttpURLConnection
-            connection.doOutput = true
-            connection.useCaches = false
-            connection.requestMethod = "POST"
-            connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            connection.setRequestProperty("Connection", "close")
-            connection.connectTimeout = (UPLOAD_TIMEOUT_SECONDS * 1000).toInt()
-            connection.readTimeout = (UPLOAD_TIMEOUT_SECONDS * 1000).toInt()
+            try {
+                isUploading = true
+                lastError = null
 
-            outputStream = DataOutputStream(connection.outputStream)
+                // Compress bitmap to JPEG
+                val baos = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+                val imageBytes = baos.toByteArray()
+                baos.close()
 
-            // Write image part
-            outputStream.writeBytes("--$boundary\r\n")
-            outputStream.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n")
-            outputStream.writeBytes("Content-Type: image/jpeg\r\n\r\n")
-            outputStream.write(imageBytes)
-            outputStream.writeBytes("\r\n")
+                val boundary = "----VisoraBoundary${System.currentTimeMillis()}"
+                val url = URL("${getBackendUrl()}/api/frames/upload")
+                connection = url.openConnection() as HttpURLConnection
+                connection.doOutput = true
+                connection.useCaches = false
+                connection.requestMethod = "POST"
+                connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                connection.setRequestProperty("Connection", "close")
 
-            // Write analyze part
-            outputStream.writeBytes("--$boundary\r\n")
-            outputStream.writeBytes("Content-Disposition: form-data; name=\"analyze\"\r\n\r\n")
-            outputStream.writeBytes(if (analyze) "true" else "false")
-            outputStream.writeBytes("\r\n")
+                // Add device token authentication
+                val deviceToken = prefs.getString(KEY_DEVICE_TOKEN, "")
+                if (deviceToken.isNotEmpty()) {
+                    connection.setRequestProperty("Authorization", "Bearer $deviceToken")
+                }
 
-            // End boundary
-            outputStream.writeBytes("--$boundary--\r\n")
-            outputStream.flush()
+                connection.connectTimeout = (UPLOAD_TIMEOUT_SECONDS * 1000).toInt()
+                connection.readTimeout = (UPLOAD_TIMEOUT_SECONDS * 1000).toInt()
 
-            val responseCode = connection.responseCode
-            inputStream = connection.inputStream
+                outputStream = DataOutputStream(connection.outputStream)
 
-            if (responseCode >= 200 && responseCode < 300) {
-                lastUploadTime = System.currentTimeMillis()
-                lastSuccessTime = lastUploadTime
-                totalUploads++
-                isUploading = false
-                Log.d("VisoraAI", "Frame uploaded successfully: $filename ($responseCode)")
-                return true
-            } else {
-                lastError = "Server returned HTTP $responseCode"
+                // Write image part
+                outputStream.writeBytes("--$boundary\r\n")
+                outputStream.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n")
+                outputStream.writeBytes("Content-Type: image/jpeg\r\n\r\n")
+                outputStream.write(imageBytes)
+                outputStream.writeBytes("\r\n")
+
+                // Write analyze part
+                outputStream.writeBytes("--$boundary\r\n")
+                outputStream.writeBytes("Content-Disposition: form-data; name=\"analyze\"\r\n\r\n")
+                outputStream.writeBytes(if (analyze) "true" else "false")
+                outputStream.writeBytes("\r\n")
+
+                // End boundary
+                outputStream.writeBytes("--$boundary--\r\n")
+                outputStream.flush()
+
+                val responseCode = connection.responseCode
+                inputStream = connection.inputStream
+
+                if (responseCode >= 200 && responseCode < 300) {
+                    lastUploadTime = System.currentTimeMillis()
+                    lastSuccessTime = lastUploadTime
+                    totalUploads++
+                    isUploading = false
+                    Log.d("VisoraAI", "Frame uploaded successfully: $filename ($responseCode)")
+                    return true
+                } else if (responseCode == 401 || responseCode == 403) {
+                    // Authentication error - don't retry
+                    lastError = "Authentication failed: HTTP $responseCode. Please re-pair device."
+                    failedUploads++
+                    isUploading = false
+                    Log.e("VisoraAI", "Upload auth failed: $lastError")
+                    return false
+                } else {
+                    lastError = "Server returned HTTP $responseCode"
+                    failedUploads++
+                    isUploading = false
+                    Log.e("VisoraAI", "Upload failed: $lastError")
+                    return false
+                }
+
+            } catch (e: IOException) {
+                lastError = "Network error: ${e.message}"
                 failedUploads++
-                isUploading = false
-                Log.e("VisoraAI", "Upload failed: $lastError")
-                return false
-            }
+                lastErrorMsg = lastError
 
-        } catch (e: IOException) {
-            lastError = "Network error: ${e.message}"
-            failedUploads++
-            isUploading = false
-            Log.e("VisoraAI", "Upload network error", e)
-            return false
-        } catch (e: Exception) {
-            lastError = "Upload error: ${e.message}"
-            failedUploads++
-            isUploading = false
-            Log.e("VisoraAI", "Upload error", e)
-            return false
-        } finally {
-            try { outputStream?.close() } catch (_: Exception) {}
-            try { inputStream?.close() } catch (_: Exception) {}
-            connection?.disconnect()
+                // Don't retry immediately - wait with backoff
+                if (attempt < MAX_RETRY_ATTEMPTS) {
+                    val delayMs = INITIAL_RETRY_DELAY_MS * (2L pow (attempt - 1))
+                    Thread.sleep(delayMs)
+                }
+                continue
+            } catch (e: Exception) {
+                lastError = "Upload error: ${e.message}"
+                failedUploads++
+                lastErrorMsg = lastError
+                isUploading = false
+                Log.e("VisoraAI", "Upload error", e)
+                return false
+            } finally {
+                try { outputStream?.close() } catch (_: Exception) {}
+                try { inputStream?.close() } catch (_: Exception) {}
+                connection?.disconnect()
+                isUploading = false
+            }
         }
+
+        return false
     }
 
     /**

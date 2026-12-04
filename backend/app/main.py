@@ -1,5 +1,7 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Body
+from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Body, Depends
+from fastapi import status as fastapi_status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPBearer
 from PIL import Image
 from io import BytesIO
 import os
@@ -13,6 +15,8 @@ from app.services.vision_service import get_vision_provider
 from app.services.frame_store import FrameStore
 from app.services.analysis_history import AnalysisHistoryStore
 from app.services.auto_analysis import AutoAnalysisController
+from app.services.pairing_store import PairingStore
+from app.services.auth import init_auth, get_current_device
 
 # Load environment variables from backend/.env (never committed to Git)
 load_dotenv()
@@ -33,6 +37,14 @@ frame_store = FrameStore(
 analysis_history = AnalysisHistoryStore(
     max_results=int(os.getenv("AI_ANALYSIS_HISTORY_MAX", "20")),
 )
+
+# Pairing and device token store for secure Android-to-laptop communication
+pairing_store = PairingStore(
+    pairing_token_ttl_minutes=int(os.getenv("PAIRING_TOKEN_TTL_MINUTES", "10")),
+)
+
+# Initialize auth module with pairing store
+init_auth(pairing_store)
 
 # Automatic AI analysis controller
 auto_analysis = AutoAnalysisController(
@@ -278,8 +290,11 @@ async def capture_image(
 async def upload_frame(
     file: UploadFile = File(...),
     analyze: str = Form("false"),
+    current_device: dict = Depends(get_current_device),
 ):
     """Receive a camera frame from Android via Wi-Fi.
+
+    Requires device authentication via Authorization: Bearer <device_token>.
 
     This endpoint is optimized for frequent frame uploads from an Android
     camera service. Unlike POST /api/capture, AI analysis is opt-in via the
@@ -355,6 +370,7 @@ async def upload_frame(
         "image_size": len(contents),
         "image_format": image_format,
         "message": "Frame received via Wi-Fi.",
+        "device_id": current_device["device_id"],
         "ai_analysis": analysis_result if should_analyze else None,
     }
 
@@ -405,9 +421,12 @@ async def status():
 @app.post("/api/frames/analyze")
 async def analyze_frame(
     frame_id: Optional[int] = Body(None, embed=True),
+    current_device: dict = Depends(get_current_device),
 ):
     """
     Analyze a specific stored frame or the latest unanalyzed frame.
+
+    Requires device authentication via Authorization: Bearer <device_token>.
 
     Body: {"frame_id": <int>} or {"frame_id": null} for latest unanalyzed.
 
@@ -468,3 +487,111 @@ async def set_analysis_interval(seconds: int = Body(..., embed=True)):
         "min_interval_seconds": 15,
         "message": f"Analysis interval set to {auto_analysis.interval_seconds} seconds",
     }
+
+
+# ============================================================================
+# Pairing and Device Token Management
+# ============================================================================
+
+@app.post("/api/pairing/generate")
+async def generate_pairing_token(
+    ttl_minutes: int = Body(10, embed=True),
+):
+    """
+    Generate a new pairing token for Android device registration.
+
+    This endpoint is publicly accessible (no authentication required) so that
+    the laptop dashboard can generate a pairing token for the Android app to use.
+
+    Returns a short-lived pairing token that can be used by an Android app
+    to pair with this backend.
+
+    The token expires after ttl_minutes (default 10) and can only be used once.
+    """
+    token = pairing_store.generate_pairing_token(ttl_minutes=ttl_minutes)
+    return {
+        "pairing_token": token,
+        "expires_in_minutes": ttl_minutes,
+        "message": "Pairing token generated. Enter this on your Android device to pair.",
+        "warning": "Do not share this token. It allows device pairing.",
+    }
+
+
+@app.post("/api/pairing/verify")
+async def verify_pairing_token(
+    pairing_token: str = Body(..., embed=True),
+    device_name: str = Body("Android Device", embed=True),
+):
+    """
+    Verify a pairing token and create a device token.
+
+    This endpoint is called by the Android app after receiving a pairing
+    token from the laptop dashboard. On success, returns a device token
+    that should be stored securely on the Android device and sent with
+    all subsequent upload/analyze requests.
+
+    The pairing token is single-use and expires after its TTL.
+    """
+    entry = pairing_store.validate_pairing_token(pairing_token)
+    if entry is None:
+        raise HTTPException(
+            status_code=fastapi_status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired pairing token.",
+        )
+
+    # Consume the pairing token (associate with a new device ID)
+    if not pairing_store.consume_pairing_token(pairing_token, pairing_store.get_device_count() + 1):
+        raise HTTPException(
+            status_code=fastapi_status.HTTP_400_BAD_REQUEST,
+            detail="Pairing token already used or expired.",
+        )
+
+    # Generate device token
+    device_token = pairing_store.generate_device_token(device_name=device_name)
+
+    return {
+        "device_token": device_token,
+        "device_name": device_name,
+        "message": "Pairing successful. Store this device token securely on your Android device.",
+        "warning": "Do not share this token. It grants access to upload frames.",
+    }
+
+
+@app.get("/api/pairing/status")
+async def get_pairing_status():
+    """
+    Get pairing status without revealing any tokens.
+
+    Safe to call from unauthenticated clients. Returns whether pairing
+    is available and how many devices are registered.
+    """
+    return {
+        "pairing_available": True,
+        "paired_devices": pairing_store.get_device_count(),
+        "message": "Pairing endpoint is available.",
+    }
+
+
+@app.get("/api/pairing/devices")
+async def list_paired_devices(
+    current_device: dict = Depends(get_current_device),
+):
+    """List all registered devices. Requires device authentication."""
+    return {
+        "devices": pairing_store.get_device_list(),
+        "count": pairing_store.get_device_count(),
+    }
+
+
+@app.post("/api/pairing/devices/{device_token}/revoke")
+async def revoke_device_token(
+    device_token: str,
+    current_device: dict = Depends(get_current_device),
+):
+    """Revoke a device token, preventing further uploads from that device."""
+    if not pairing_store.revoke_device_token(device_token):
+        raise HTTPException(
+            status_code=fastapi_status.HTTP_400_BAD_REQUEST,
+            detail="Device token not found or already revoked.",
+        )
+    return {"message": "Device token revoked successfully."}
