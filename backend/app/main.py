@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 from io import BytesIO
 import os
-import time
+from datetime import datetime, timezone
 
 from dotenv import load_dotenv
 from app.services.vision_service import get_vision_provider
@@ -197,7 +197,7 @@ async def upload_frame(
         image_format=image_format,
         analysis_result=analysis_result,
         image_bytes=contents,
-        timestamp=time.time(),
+        timestamp=datetime.now(timezone.utc).isoformat(),
     )
 
     return {
