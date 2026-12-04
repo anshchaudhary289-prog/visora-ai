@@ -1,5 +1,22 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 
+async function request(path, options = {}) {
+  const response = await fetch(`${API_BASE}${path}`, {
+    headers: {
+      'Accept': 'application/json',
+      ...options.headers,
+    },
+    ...options,
+  })
+
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}))
+    throw new Error(errorData.detail || `Request failed (${response.status})`)
+  }
+
+  return await response.json()
+}
+
 export const uploadImage = async (file) => {
   const formData = new FormData()
   formData.append('file', file)
@@ -15,4 +32,27 @@ export const uploadImage = async (file) => {
   }
 
   return await response.json()
+}
+
+export const uploadFrame = async (file, analyze = false) => {
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('analyze', analyze.toString())
+
+  return request('/api/frames/upload', {
+    method: 'POST',
+    body: formData,
+  })
+}
+
+export const getRecentFrames = async (limit = 20) => {
+  return request(`/api/frames/recent?limit=${limit}`)
+}
+
+export const getLatestFrame = async (includeImage = false) => {
+  return request(`/api/frames/latest?include_image=${includeImage}`)
+}
+
+export const getStatus = async () => {
+  return request('/api/status')
 }

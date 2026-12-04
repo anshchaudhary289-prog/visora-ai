@@ -6,7 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Button
+import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -32,8 +35,12 @@ class MainActivity : AppCompatActivity() {
     private val PREFS_KEY = "visora_camera_prefs"
     private val KEY_FRAME_COUNT = "frame_count"
     private val KEY_LAST_CAPTURE = "last_capture_time"
+    private val KEY_BACKEND_URL = "backend_url"
+    private val KEY_UPLOAD_INTERVAL_SECONDS = "upload_interval_seconds"
 
     private val REQUEST_CODE_PERMISSIONS = 1001
+    private val statusHandler = Handler(Looper.getMainLooper())
+    private val statusRunnable = Runnable { updateUploadStatus() }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,15 +60,96 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnStart.setOnClickListener { startCapture() }
         binding.btnStop.setOnClickListener { stopCapture() }
+        binding.btnSaveConfig.setOnClickListener { saveConfig() }
+
+        // Load saved configuration
+        binding.backendUrlInput.setText(prefs.getString(KEY_BACKEND_URL, "http://127.0.0.1:8000"))
+        binding.uploadIntervalInput.setText(
+            prefs.getInt(KEY_UPLOAD_INTERVAL_SECONDS, 5).toString()
+        )
 
         updatePermissionStatus()
         updateStats()
+        startStatusPolling()
     }
 
     override fun onResume() {
         super.onResume()
         updatePermissionStatus()
         updateStats()
+        updateUploadStatus()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        statusHandler.removeCallbacks(statusRunnable)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        statusHandler.removeCallbacks(statusRunnable)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_CODE_PERMISSIONS) {
+            updatePermissionStatus()
+            updateStats()
+            if (grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, R.string.permission_granted, Toast.LENGTH_SHORT).show()
+            } else {
+                binding.errorMessage.text = getString(R.string.error_permission_denied)
+                binding.errorMessage.visibility = android.view.View.VISIBLE
+            }
+        }
+    }
+
+    private fun saveConfig() {
+        val url = binding.backendUrlInput.text.toString().trim()
+        val intervalStr = binding.uploadIntervalInput.text.toString().trim()
+        var interval = 5L
+        try {
+            interval = intervalStr.toLong()
+            if (interval < 1) interval = 1
+        } catch (e: NumberFormatException) {
+            interval = 5
+        }
+
+        // Save to shared preferences
+        prefs.edit()
+            .putString(KEY_BACKEND_URL, url)
+            .putLong(KEY_UPLOAD_INTERVAL_SECONDS, interval)
+            .apply()
+
+        // Show confirmation
+        val msg = getString(R.string.config_saved, url, interval)
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun startStatusPolling() {
+        statusHandler.postDelayed(statusRunnable, 2000)
+    }
+
+    private fun updateUploadStatus() {
+        // Read upload status from shared preferences (written by CameraForegroundService)
+        val status = prefs.getString("upload_status", "Idle")
+        val result = prefs.getString("last_upload_result", null)
+
+        binding.uploadStatus.text = status
+        val stats = if (result != null) {
+            if (result == "success") getString(R.string.upload_success)
+            else getString(R.string.upload_failed)
+        } else {
+            getString(R.string.upload_idle_stats)
+        }
+        binding.uploadStats.text = stats
+
+        // Continue polling
+        statusHandler.postDelayed(statusRunnable, 2000)
     }
 
     private fun updatePermissionStatus() {
@@ -150,24 +238,6 @@ class MainActivity : AppCompatActivity() {
         return REQUIRED_PERMISSIONS.all {
             ContextCompat.checkSelfPermission(this, it) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_CODE_PERMISSIONS) {
-            updatePermissionStatus()
-            updateStats()
-            if (grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(this, R.string.permission_granted, Toast.LENGTH_SHORT).show()
-            } else {
-                binding.errorMessage.text = getString(R.string.error_permission_denied)
-                binding.errorMessage.visibility = android.view.View.VISIBLE
-            }
         }
     }
 }

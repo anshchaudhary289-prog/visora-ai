@@ -422,3 +422,33 @@ input[type="file"] {
     grid-template-columns: 1fr;
   }
 }
+
+/* Two-column dashboard layout */
+.column-left {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.column-right {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+@media (min-width: 768px) {
+  .dashboard {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* Frame card */
+.frame-card {
+  animation: slideIn 0.3s ease;
+}
+
+/* Connection status and frames panel - ensure they look like cards */
+.connection-status-card,
+.frames-panel-card {
+  /* Inherited from .card */
+}

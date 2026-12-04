@@ -94,6 +94,68 @@
                     android:textColor="@color/visora_text_secondary"
                     android:padding="12dp"
                     android:background="@color/visora_surface" />
+
+                <!-- Wi-Fi Upload Status -->
+                <TextView
+                    android:id="@+id/uploadStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/upload_idle"
+                    android:textSize="14sp"
+                    android:textColor="@color/visora_text_secondary"
+                    android:padding="12dp"
+                    android:background="@color/visora_surface" />
+
+                <TextView
+                    android:id="@+id/uploadStats"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/upload_stats_default"
+                    android:textSize="14sp"
+                    android:textColor="@color/visora_text_secondary"
+                    android:padding="12dp"
+                    android:background="@color/visora_surface" />
+
+                <!-- Wi-Fi Configuration -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/wifi_config_section"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/visora_text_primary"
+                    android:paddingTop="8dp" />
+
+                <EditText
+                    android:id="@+id/backendUrlInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="@string/backend_url_hint"
+                    android:text="@string/default_backend_url"
+                    android:textSize="14sp"
+                    android:padding="12dp"
+                    android:background="@color/visora_surface"
+                    android:inputType="textUri" />
+
+                <EditText
+                    android:id="@+id/uploadIntervalInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="@string/upload_interval_hint"
+                    android:text="5"
+                    android:textSize="14sp"
+                    android:padding="12dp"
+                    android:background="@color/visora_surface"
+                    android:inputType="number" />
+
+                <Button
+                    android:id="@+id/btnSaveConfig"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/button_save_config"
+                    android:padding="12dp"
+                    android:textSize="14sp"
+                    android:layout_marginTop="4dp" />
             </LinearLayout>
 
             <!-- Error message -->

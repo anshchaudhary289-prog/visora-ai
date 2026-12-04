@@ -2,6 +2,8 @@ import React, { useState } from 'react'
 import { uploadImage } from './services/api'
 import UploadArea from './components/UploadArea.jsx'
 import ResultPanel from './components/ResultPanel.jsx'
+import ConnectionStatus from './components/ConnectionStatus.jsx'
+import FramesPanel from './components/FramesPanel.jsx'
 
 export default function App() {
   const [image, setImage] = useState(null)
@@ -71,28 +73,38 @@ export default function App() {
         <div className="brand-icon">V</div>
         <div className="brand-text">
           <h1>Visora AI</h1>
-          <p>Laptop Dashboard &bull; Image Upload</p>
+          <p>Laptop Dashboard &bull; Wi-Fi Camera Integration</p>
         </div>
       </header>
 
       <div className="dashboard">
-        <UploadArea
-          previewSrc={imagePreview}
-          removeImage={removeImage}
-          onFileSelect={handleFileSelect}
-        />
+        <div className="column-left">
+          <ConnectionStatus />
+          <FramesPanel />
 
-        <ResultPanel result={result} error={error} onReset={handleReset} />
+          <section className="card">
+            <h2>Manual Upload</h2>
+            <UploadArea
+              previewSrc={imagePreview}
+              removeImage={removeImage}
+              onFileSelect={handleFileSelect}
+            />
+
+            {!result && !error && (
+              <section className="card empty-state">
+                <p>
+                  Upload an image manually or receive frames from your Android
+                  device via Wi-Fi.
+                </p>
+              </section>
+            )}
+          </section>
+        </div>
+
+        <div className="column-right">
+          <ResultPanel result={result} error={error} onReset={handleReset} />
+        </div>
       </div>
-
-      {(!result && !error) && (
-        <section className="card empty-state">
-          <p>
-            Upload an image to send it to the Visora AI backend for validation
-            and AI vision analysis.
-          </p>
-        </section>
-      )}
 
       <div className="actions" style={{ marginTop: '2rem', justifyContent: 'center' }}>
         <button

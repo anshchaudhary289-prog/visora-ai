@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -19,6 +21,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.core.app.NotificationCompat
+import java.nio.ByteBuffer
 
 /**
  * CameraForegroundService runs CameraX ImageAnalysis in a foreground service.
@@ -41,21 +44,28 @@ class CameraForegroundService : LifecycleService() {
         private const val KEY_FRAME_COUNT = "frame_count"
         private const val KEY_LAST_CAPTURE = "last_capture_time"
         private const val KEY_ERROR = "last_error"
+        private const val KEY_UPLOAD_STATUS = "upload_status"
+        private const val KEY_LAST_UPLOAD_RESULT = "last_upload_result"
 
-        // ~1 FPS target
+        // ~1 FPS camera capture target
         private const val FRAME_INTERVAL_MS: Long = 1000
     }
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageAnalysisUseCase: ImageAnalysis? = null
     private var lastFrameTime = 0L
+    private var lastUploadTime = 0L
     private lateinit var prefs: SharedPreferences
     private var cameraError: String? = null
+    private var uploadError: String? = null
+    private var uploadStatus: String = "Idle"
+    private var frameUploader: FrameUploader? = null
 
     override fun onCreate() {
         super.onCreate()
         CameraHolder.context = applicationContext
         prefs = getSharedPreferences(PREFS_KEY, Context.MODE_PRIVATE)
+        frameUploader = FrameUploader.get(this)
         createNotificationChannel()
     }
 
@@ -81,6 +91,7 @@ class CameraForegroundService : LifecycleService() {
 
     override fun onDestroy() {
         stopCameraCapture()
+        frameUploader?.shutdown()
         super.onDestroy()
     }
 
@@ -92,7 +103,11 @@ class CameraForegroundService : LifecycleService() {
         if (isCapturing()) return
 
         cameraError = null
+        uploadError = null
+        uploadStatus = "Idle"
         saveError(null)
+        saveUploadStatus("Idle")
+        saveLastUploadResult(null)
 
         // Start foreground with a persistent notification
         val notification = buildNotification()
@@ -183,7 +198,7 @@ class CameraForegroundService : LifecycleService() {
     private fun processFrame(imageProxy: ImageProxy) {
         val currentTime = System.currentTimeMillis()
 
-        // Throttle to ~1 FPS
+        // Throttle camera capture to ~1 FPS
         if (currentTime - lastFrameTime < FRAME_INTERVAL_MS) {
             imageProxy.close()
             return
@@ -197,8 +212,63 @@ class CameraForegroundService : LifecycleService() {
             .putLong(KEY_LAST_CAPTURE, currentTime)
             .apply()
 
+        // Upload frame via Wi-Fi at the configured interval
+        val uploader = frameUploader
+        if (uploader != null && uploader.canUpload()) {
+            val intervalSeconds = uploader.getUploadIntervalSeconds()
+            if (currentTime - lastUploadTime >= intervalSeconds * 1000) {
+                val bitmap = imageProxyToBitmap(imageProxy)
+                if (bitmap != null) {
+                    uploadStatus = "Uploading…"
+                    saveUploadStatus("Uploading…")
+                    lastUploadTime = currentTime
+
+                    uploader.uploadBitmap(bitmap, "frame_${currentTime}.jpg", analyze = false) { success, error ->
+                        uploadStatus = if (success) "Uploaded" else "Error: $error"
+                        uploadError = error
+                        saveUploadStatus(uploadStatus)
+                        saveLastUploadResult(if (success) "success" else "failed")
+                        bitmap.recycle()
+                    }
+                } else {
+                    imageProxy.close()
+                    return
+                }
+            }
+        }
+
         // Close the ImageProxy to release the image buffer
         imageProxy.close()
+    }
+
+    /**
+     * Converts an ImageProxy (YUV_420_888) to a Bitmap for upload.
+     */
+    private fun imageProxyToBitmap(imageProxy: ImageProxy): Bitmap? {
+        return try {
+            val yBuffer = imageProxy.planes[0].buffer
+            val uBuffer = imageProxy.planes[1].buffer
+            val vBuffer = imageProxy.planes[2].buffer
+
+            val ySize = yBuffer.remaining()
+            val uSize = uBuffer.remaining()
+            val vSize = vBuffer.remaining()
+
+            val nv21 = ByteArray(ySize + uSize + vSize)
+            yBuffer.get(nv21, 0, ySize)
+            vBuffer.get(nv21, ySize, vSize)
+            uBuffer.get(nv21, ySize + vSize, uSize)
+
+            val width = imageProxy.width
+            val height = imageProxy.height
+
+            BitmapFactory.decodeByteArray(nv21, 0, nv21.size, BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            })
+        } catch (e: Exception) {
+            Log.e("VisoraAI", "Failed to convert ImageProxy to Bitmap", e)
+            null
+        }
     }
 
     private fun saveError(error: String?) {
@@ -207,6 +277,14 @@ class CameraForegroundService : LifecycleService() {
 
     private fun getSavedError(): String? {
         return prefs.getString(KEY_ERROR, null)
+    }
+
+    private fun saveUploadStatus(status: String) {
+        prefs.edit().putString(KEY_UPLOAD_STATUS, status).apply()
+    }
+
+    private fun saveLastUploadResult(result: String?) {
+        prefs.edit().putString(KEY_LAST_UPLOAD_RESULT, result).apply()
     }
 
     private fun createNotificationChannel() {
