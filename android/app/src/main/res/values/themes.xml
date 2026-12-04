@@ -1,0 +1,12 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Base application theme. -->
+    <style name="Theme.VisoraAI" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/visora_primary</item>
+        <item name="colorPrimaryContainer">@color/visora_primary_container</item>
+        <item name="colorSecondary">@color/visora_secondary</item>
+        <item name="colorSecondaryContainer">@color/visora_secondary_container</item>
+        <item name="colorSurface">@color/visora_surface</item>
+        <item name="colorOnSurface">@color/visora_on_surface</item>
+        <item name="android:windowBackground">@color/visora_background</item>
+    </style>
+</resources>

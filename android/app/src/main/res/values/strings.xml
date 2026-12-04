@@ -1,0 +1,38 @@
+<resources>
+    <string name="app_name">Visora AI</string>
+
+    <!-- UI labels -->
+    <string name="label_permission_status">Camera Permission</string>
+    <string name="label_camera_status">Camera Status</string>
+    <string name="label_frame_count">Frames Captured</string>
+    <string name="label_last_capture">Last Capture</string>
+    <string name="label_error">Error</string>
+
+    <string name="permission_granted">Granted</string>
+    <string name="permission_required">Not granted - tap Start to request</string>
+    <string name="permission_camera">Camera</string>
+    <string name="permission_notification">Notifications</string>
+
+    <string name="status_running">Running</string>
+    <string name="status_stopped">Stopped</string>
+    <string name="status_error">Error</string>
+
+    <string name="button_start_camera">Start Camera</string>
+    <string name="button_stop_camera">Stop Camera</string>
+    <string name="button_stop_from_notification">Stop Capture</string>
+
+    <string name="frame_count_format">%d frames</string>
+    <string name="frame_count_none">0 frames</string>
+    <string name="last_capture_format">%s</string>
+    <string name="last_capture_none">Not yet</string>
+
+    <string name="error_camera_unavailable">Camera is not available or is in use by another app.</string>
+    <string name="error_permission_denied">Camera permission was not granted.</string>
+    <string name="error_screen_off_blocked">Screen-off camera capture may be blocked by Android or Samsung battery restrictions.</string>
+    <string name="notification_channel_name">Visora AI Camera</string>
+    <string name="notification_channel_description">Persistent notification while camera capture is active.</string>
+    <string name="notification_content_title">Visora AI Camera Active</string>
+    <string name="notification_content_text">Capturing frames in the background.</string>
+    <string name="error_unknown">An unexpected error occurred.</string>
+
+</resources>

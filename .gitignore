@@ -34,3 +34,10 @@ uploads/
 
 # OS
 Thumbs.db
+
+# Android
+local.properties
+.gradle/
+
+# Temporary downloads
+*.zip

@@ -1,0 +1,257 @@
+package com.visora.ai
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleService
+import androidx.core.app.NotificationCompat
+
+/**
+ * CameraForegroundService runs CameraX ImageAnalysis in a foreground service.
+ *
+ * It captures frames at approximately 1 FPS while the screen is on or off.
+ * Frame counting persists to SharedPreferences so MainActivity can read it.
+ */
+class CameraForegroundService : LifecycleService() {
+
+    companion object {
+        const val ACTION_START = "com.visora.ai.action.START"
+        const val ACTION_STOP = "com.visora.ai.action.STOP"
+        const val ACTION_TOGGLE = "com.visora.ai.action.TOGGLE"
+
+        private const val NOTIFICATION_ID = 1001
+        private const val CHANNEL_ID = "visora_camera_channel"
+        private const val CHANNEL_NAME = "Visora AI Camera"
+
+        private const val PREFS_KEY = "visora_camera_prefs"
+        private const val KEY_FRAME_COUNT = "frame_count"
+        private const val KEY_LAST_CAPTURE = "last_capture_time"
+        private const val KEY_ERROR = "last_error"
+
+        // ~1 FPS target
+        private const val FRAME_INTERVAL_MS: Long = 1000
+    }
+
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var imageAnalysisUseCase: ImageAnalysis? = null
+    private var lastFrameTime = 0L
+    private lateinit var prefs: SharedPreferences
+    private var cameraError: String? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        CameraHolder.context = applicationContext
+        prefs = getSharedPreferences(PREFS_KEY, Context.MODE_PRIVATE)
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        when (action) {
+            ACTION_START -> startCameraCapture()
+            ACTION_STOP -> stopCameraCapture()
+            ACTION_TOGGLE -> {
+                if (isCapturing()) {
+                    stopCameraCapture()
+                } else {
+                    startCameraCapture()
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent): IBinder? {
+        return null
+    }
+
+    override fun onDestroy() {
+        stopCameraCapture()
+        super.onDestroy()
+    }
+
+    private fun isCapturing(): Boolean {
+        return cameraProvider != null && imageAnalysisUseCase != null
+    }
+
+    private fun startCameraCapture() {
+        if (isCapturing()) return
+
+        cameraError = null
+        saveError(null)
+
+        // Start foreground with a persistent notification
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                // FOREGROUND_SERVICE_TYPE_CAMERA = 0x40 (API 34+)
+                androidx.core.app.ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    0x40
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+
+        // Initialize CameraX
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
+        cameraProviderFuture.addListener({
+            try {
+                cameraProvider = cameraProviderFuture.get()
+                CameraHolder.cameraProvider = cameraProvider
+                bindCameraUseCases()
+            } catch (e: Exception) {
+                cameraError = "Failed to initialize camera: ${e.message}"
+                saveError(cameraError)
+                Log.e("VisoraAI", cameraError, e)
+                stopSelf()
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun stopCameraCapture() {
+        try {
+            imageAnalysisUseCase?.clearAnalyzer()
+            imageAnalysisUseCase = null
+            cameraProvider?.unbindAll()
+            cameraProvider = null
+            CameraHolder.cameraProvider = null
+            CameraHolder.isBound = false
+        } catch (e: Exception) {
+            cameraError = "Error stopping camera: ${e.message}"
+            saveError(cameraError)
+        }
+
+        stopForeground(true)
+        stopSelf()
+    }
+
+    private fun bindCameraUseCases() {
+        val imageAnalysis = ImageAnalysis.Builder()
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .build()
+
+        imageAnalysisUseCase = imageAnalysis
+
+        // Analyzer on main executor with ~1 FPS throttling
+        imageAnalysis.setAnalyzer(ContextCompat.getMainExecutor(this)) { imageProxy ->
+            processFrame(imageProxy)
+        }
+
+        val preview = Preview.Builder().build()
+        CameraHolder.preview = preview
+        CameraHolder.applyPendingSurfaceProvider()
+
+        val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+
+        try {
+            cameraProvider?.unbindAll()
+            cameraProvider?.bindToLifecycle(
+                this, // LifecycleService is a LifecycleOwner
+                cameraSelector,
+                preview,
+                imageAnalysis
+            )
+            CameraHolder.isBound = true
+        } catch (e: Exception) {
+            cameraError = "Camera bind failed: ${e.message}"
+            saveError(cameraError)
+            Log.e("VisoraAI", cameraError, e)
+            stopCameraCapture()
+        }
+    }
+
+    private fun processFrame(imageProxy: ImageProxy) {
+        val currentTime = System.currentTimeMillis()
+
+        // Throttle to ~1 FPS
+        if (currentTime - lastFrameTime < FRAME_INTERVAL_MS) {
+            imageProxy.close()
+            return
+        }
+        lastFrameTime = currentTime
+
+        // Count the frame
+        val count = prefs.getInt(KEY_FRAME_COUNT, 0) + 1
+        prefs.edit()
+            .putInt(KEY_FRAME_COUNT, count)
+            .putLong(KEY_LAST_CAPTURE, currentTime)
+            .apply()
+
+        // Close the ImageProxy to release the image buffer
+        imageProxy.close()
+    }
+
+    private fun saveError(error: String?) {
+        prefs.edit().putString(KEY_ERROR, error).apply()
+    }
+
+    private fun getSavedError(): String? {
+        return prefs.getString(KEY_ERROR, null)
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.notification_channel_description)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val stopIntent = Intent(this, CameraForegroundService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this, 0, stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val mainIntent = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val mainPendingIntent = PendingIntent.getActivity(
+            this, 0, mainIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(getString(R.string.notification_content_title))
+            .setContentText(getString(R.string.notification_content_text))
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .addAction(android.R.drawable.ic_media_pause, getString(R.string.button_stop_from_notification), stopPendingIntent)
+            .setContentIntent(mainPendingIntent)
+            .build()
+    }
+}
