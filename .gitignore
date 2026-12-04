@@ -41,3 +41,6 @@ local.properties
 
 # Temporary downloads
 *.zip
+
+# Test artifacts
+backend/tests/

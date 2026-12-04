@@ -56,3 +56,41 @@ export const getLatestFrame = async (includeImage = false) => {
 export const getStatus = async () => {
   return request('/api/status')
 }
+
+export const analyzeFrame = async (frameId = null) => {
+  return request('/api/frames/analyze', {
+    method: 'POST',
+    body: JSON.stringify({ frame_id: frameId }),
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  })
+}
+
+export const getAnalysisHistory = async (limit = 20) => {
+  return request(`/api/frames/analysis/history?limit=${limit}`)
+}
+
+export const getAnalysisStatus = async () => {
+  return request('/api/frames/analysis/status')
+}
+
+export const toggleAutoAnalysis = async (enabled) => {
+  return request('/api/frames/analysis/toggle', {
+    method: 'POST',
+    body: JSON.stringify({ enabled }),
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  })
+}
+
+export const setAnalysisInterval = async (seconds) => {
+  return request('/api/frames/analysis/interval', {
+    method: 'POST',
+    body: JSON.stringify({ seconds }),
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  })
+}

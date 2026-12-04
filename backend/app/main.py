@@ -1,13 +1,18 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException, Form
+from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Body
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 from io import BytesIO
 import os
+import base64
+import threading
 from datetime import datetime, timezone
+from typing import Optional
 
 from dotenv import load_dotenv
 from app.services.vision_service import get_vision_provider
 from app.services.frame_store import FrameStore
+from app.services.analysis_history import AnalysisHistoryStore
+from app.services.auto_analysis import AutoAnalysisController
 
 # Load environment variables from backend/.env (never committed to Git)
 load_dotenv()
@@ -24,6 +29,23 @@ frame_store = FrameStore(
     store_images=os.getenv("FRAME_STORE_STORE_IMAGES", "true").lower() == "true",
 )
 
+# In-memory analysis history store
+analysis_history = AnalysisHistoryStore(
+    max_results=int(os.getenv("AI_ANALYSIS_HISTORY_MAX", "20")),
+)
+
+# Automatic AI analysis controller
+auto_analysis = AutoAnalysisController(
+    frame_store=frame_store,
+    analysis_store=analysis_history,
+    default_interval=int(os.getenv("AI_AUTO_ANALYSIS_INTERVAL_SECONDS", "30")),
+    min_interval=int(os.getenv("AI_AUTO_ANALYSIS_MIN_INTERVAL_SECONDS", "15")),
+)
+
+# Background auto-analysis thread control
+_auto_analysis_stop = threading.Event()
+_auto_analysis_thread: Optional[threading.Thread] = None
+
 # CORS configuration for frontend development (Vite dev server) and Android
 # In debug mode, allow all origins so the Android app on the same Wi-Fi can
 # reach the laptop backend. In production, restrict to known origins.
@@ -38,6 +60,132 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+async def _analyze_frame_by_id(frame_id: int) -> dict:
+    """
+    Analyze a stored frame by ID using the configured vision provider.
+
+    Retrieves the frame (including base64 image data) from the frame store,
+    runs AI analysis, stores the result in the analysis history, and updates
+    the frame's analysis result in the frame store.
+
+    Returns the analysis result dict.
+    """
+    frame = frame_store.get_latest() if frame_id is None else None
+    if frame_id is not None:
+        # Find the specific frame by scanning recent frames
+        all_frames = frame_store.get_recent(limit=frame_store.get_count())
+        frame = next((f for f in all_frames if f["id"] == frame_id), None)
+
+    if frame is None:
+        return {
+            "success": False,
+            "provider": "unknown",
+            "model": None,
+            "analysis": None,
+            "error": f"Frame {frame_id} not found",
+            "frame_id": frame_id,
+        }
+
+    image_bytes = None
+    if frame.get("image_data"):
+        try:
+            image_bytes = base64.b64decode(frame["image_data"])
+        except Exception:
+            image_bytes = None
+
+    if image_bytes is None:
+        return {
+            "success": False,
+            "provider": "unknown",
+            "model": None,
+            "analysis": None,
+            "error": "Frame image data not available",
+            "frame_id": frame["id"],
+        }
+
+    image_format = frame.get("image_format", "png")
+    provider = get_vision_provider()
+
+    try:
+        analysis_result = await provider.analyze_image(
+            image_bytes=image_bytes,
+            image_format=image_format,
+            question="Describe this image in detail.",
+        )
+    except Exception as exc:
+        analysis_result = {
+            "success": False,
+            "provider": getattr(provider, "__class__", type("Unknown", (), {"__name__": "unknown"})).__name__,
+            "model": getattr(provider, "model", None),
+            "analysis": None,
+            "error": f"Provider error: {str(exc)}",
+        }
+
+    # Store in analysis history
+    stored = analysis_history.add_result(
+        frame_id=frame["id"],
+        frame_filename=frame.get("filename", "unknown"),
+        provider=analysis_result.get("provider", "unknown"),
+        model=analysis_result.get("model"),
+        analysis=analysis_result.get("analysis"),
+        error=analysis_result.get("error"),
+    )
+
+    # Update the frame's stored analysis result
+    try:
+        # Rebuild frame list to find and update the specific frame
+        all_frames = frame_store.get_recent(limit=frame_store.get_count())
+        for f in all_frames:
+            if f["id"] == frame["id"]:
+                f["analysis"] = analysis_result
+                break
+    except Exception:
+        pass
+
+    return {
+        "success": analysis_result.get("success", False),
+        "provider": analysis_result.get("provider", "unknown"),
+        "model": analysis_result.get("model"),
+        "analysis": analysis_result.get("analysis"),
+        "error": analysis_result.get("error"),
+        "frame_id": frame["id"],
+        "frame_filename": frame.get("filename", "unknown"),
+    }
+
+
+def _auto_analysis_loop() -> None:
+    """Background loop for automatic AI analysis of stored frames."""
+
+    def analyze_fn(frame_id: int) -> dict:
+        return _analyze_frame_by_id(frame_id)
+
+    auto_analysis.run_loop(
+        analyze_fn=analyze_fn,
+        poll_interval=5.0,
+        stop_event=_auto_analysis_stop,
+    )
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    """Start the background auto-analysis thread on app startup."""
+    global _auto_analysis_thread
+    _auto_analysis_thread = threading.Thread(
+        target=_auto_analysis_loop,
+        daemon=True,
+        name="visora-auto-analysis",
+    )
+    _auto_analysis_thread.start()
+
+
+@app.on_event("shutdown")
+def _shutdown() -> None:
+    """Signal the background auto-analysis thread to stop."""
+    _auto_analysis_stop.set()
+    if _auto_analysis_thread is not None:
+        _auto_analysis_thread.join(timeout=5.0)
 
 
 @app.get("/")
@@ -250,4 +398,73 @@ async def status():
         "frame_store_count": frame_store.get_count(),
         "ai_provider": get_vision_provider().__class__.__name__,
         "ai_configured": get_vision_provider().is_configured(),
+        "auto_analysis": auto_analysis.get_status(),
+    }
+
+
+@app.post("/api/frames/analyze")
+async def analyze_frame(
+    frame_id: Optional[int] = Body(None, embed=True),
+):
+    """
+    Analyze a specific stored frame or the latest unanalyzed frame.
+
+    Body: {"frame_id": <int>} or {"frame_id": null} for latest unanalyzed.
+
+    This is a manual/on-demand analysis endpoint. It does not trigger
+    automatic analysis. Returns the analysis result.
+    """
+    latest_frame = frame_store.get_latest_meta()
+    latest_frame_id = latest_frame.get("id") if latest_frame else None
+
+    if frame_id is not None:
+        # Analyze the specific requested frame
+        result = await _analyze_frame_by_id(frame_id)
+        auto_analysis.mark_done(frame_id)
+        return result
+
+    # No specific frame ID: analyze the latest unanalyzed frame
+    if latest_frame_id is None:
+        return {
+            "success": False,
+            "provider": "unknown",
+            "model": None,
+            "analysis": None,
+            "error": "No frames available to analyze",
+            "frame_id": None,
+        }
+
+    result = await _analyze_frame_by_id(latest_frame_id)
+    auto_analysis.mark_done(latest_frame_id)
+    return result
+
+
+@app.get("/api/frames/analysis/history")
+async def get_analysis_history(limit: int = 20):
+    """Return recent AI analysis results."""
+    results = analysis_history.get_recent(limit=limit)
+    return {"results": results, "count": len(results)}
+
+
+@app.get("/api/frames/analysis/status")
+async def get_analysis_status():
+    """Return automatic analysis configuration and status."""
+    return auto_analysis.get_status()
+
+
+@app.post("/api/frames/analysis/toggle")
+async def toggle_auto_analysis(enabled: bool = Body(..., embed=True)):
+    """Enable or disable automatic AI analysis."""
+    auto_analysis.set_enabled(enabled)
+    return {"enabled": auto_analysis.enabled, "message": f"Auto-analysis {'enabled' if enabled else 'disabled'}"}
+
+
+@app.post("/api/frames/analysis/interval")
+async def set_analysis_interval(seconds: int = Body(..., embed=True)):
+    """Set the automatic analysis interval in seconds (min 15)."""
+    auto_analysis.set_interval(seconds)
+    return {
+        "interval_seconds": auto_analysis.interval_seconds,
+        "min_interval_seconds": 15,
+        "message": f"Analysis interval set to {auto_analysis.interval_seconds} seconds",
     }

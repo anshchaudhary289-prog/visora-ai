@@ -4,6 +4,7 @@ import UploadArea from './components/UploadArea.jsx'
 import ResultPanel from './components/ResultPanel.jsx'
 import ConnectionStatus from './components/ConnectionStatus.jsx'
 import FramesPanel from './components/FramesPanel.jsx'
+import ContinuousAnalysis from './components/ContinuousAnalysis.jsx'
 
 export default function App() {
   const [image, setImage] = useState(null)
@@ -123,6 +124,8 @@ export default function App() {
           )}
         </button>
       </div>
+
+      <ContinuousAnalysis />
 
       <footer className="footer">
         Visora AI &middot; Backend: FastAPI &middot; Frontend: React + Vite
